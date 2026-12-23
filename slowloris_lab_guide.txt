@@ -1,0 +1,188 @@
+==================================================================
+TCP ANALYSIS & SLOWLORIS SIMULATION - FULL LAB GUIDE
+Works on any Debian/Kali-based Linux VM with Apache installed
+==================================================================
+
+------------------------------------------------------------------
+0. REQUIREMENTS
+------------------------------------------------------------------
+- Kali Linux (or any Debian-based distro)
+- Apache2 web server
+- Wireshark
+- slowhttptest
+- curl
+
+Install everything in one go if missing:
+
+    sudo apt update
+    sudo apt install -y apache2 wireshark slowhttptest curl
+
+------------------------------------------------------------------
+1. CLEAN UP ANY PREVIOUS / INCOMPLETE INSTALL
+------------------------------------------------------------------
+Run this first if a previous attempt failed or left partial files:
+
+    sudo apt remove --purge slowhttptest -y
+    sudo rm -rf /usr/bin/slowhttptest /usr/share/doc/slowhttptest* \
+        ~/slowhttptest* ~/Downloads/slowhttptest*
+
+Then reinstall clean:
+
+    sudo apt update
+    sudo apt install slowhttptest -y
+
+Verify install:
+
+    slowhttptest -h
+
+You should see: "slowhttptest, a tool to test for slow HTTP DoS
+vulnerabilities - version X.X.X" with test modes -H/-B/-R/-X listed.
+
+If apt doesn't have it, build from source instead:
+
+    sudo apt install -y build-essential autoconf libssl-dev git
+    git clone https://github.com/shekyan/slowhttptest.git
+    cd slowhttptest
+    ./configure && make
+    sudo make install
+    cd ..
+
+------------------------------------------------------------------
+2. START AND VERIFY APACHE
+------------------------------------------------------------------
+    sudo systemctl start apache2
+    sudo systemctl status apache2
+    curl -I http://127.0.0.1/
+
+Expect: "active (running)" and "HTTP/1.1 200 OK".
+
+------------------------------------------------------------------
+3. IDENTIFY THE RIGHT WIRESHARK INTERFACE
+------------------------------------------------------------------
+The target is 127.0.0.1 (loopback), so capture on the LOOPBACK
+interface, NOT eth0/wlan0:
+
+    - On Linux: interface named "lo"
+    - On Windows (if ever used): "Npcap Loopback Adapter" / "Adapter
+      for loopback traffic capture"
+
+Launch Wireshark:
+
+    sudo wireshark
+
+Steps in the GUI:
+    1. Select interface "lo"
+    2. Click the blue shark-fin icon (top left) to start capturing
+    3. Apply display filters as needed (see section 4)
+    4. When done, click the red square to stop, then File > Save As
+       to save the .pcapng capture file
+
+You can also start a capture straight from the terminal if preferred:
+
+    sudo tshark -i lo -w loopback_capture.pcapng
+
+(Ctrl+C to stop; open the resulting file in Wireshark afterward.)
+
+------------------------------------------------------------------
+4. WIRESHARK DISPLAY FILTERS (type into the filter bar, press Enter)
+------------------------------------------------------------------
+Use tcp.port == 80 because Apache serves HTTP on port 80 by default.
+If your Apache is on a different port, replace 80 with that port.
+
+  All traffic on port 80:
+    tcp.port == 80
+
+  TCP connection initiation (SYN only, start of handshake):
+    tcp.flags.syn == 1 && tcp.flags.ack == 0
+
+  Packets carrying actual HTTP data (payload):
+    tcp.port == 80 && tcp.len > 0
+
+  Connection termination (orderly FIN close OR abrupt RST reset):
+    tcp.flags.fin == 1 || tcp.flags.reset == 1
+
+  (Optional) Only SYN-ACK replies from the server:
+    tcp.flags.syn == 1 && tcp.flags.ack == 1
+
+  (Optional) HTTP protocol dissector view only:
+    http
+
+Apply each filter one at a time to inspect that stage of traffic.
+Take a screenshot of each view for lab evidence.
+
+------------------------------------------------------------------
+5. RUN THE BOUNDED SLOWLORIS TEST
+------------------------------------------------------------------
+Make sure your Wireshark capture (step 3) is ALREADY RUNNING before
+you execute this, so the attack traffic gets captured.
+
+    slowhttptest -H -c 30 -r 5 -i 10 -t GET -p 3 -l 30 \
+        -u http://127.0.0.1/ -g -o slowloris_test
+
+Flag meanings:
+    -H        slow-header (Slowloris) mode
+    -c 30     max 30 connections
+    -r 5      5 new connections per second
+    -i 10     10-second follow-up interval
+    -t GET    HTTP method used
+    -p 3      probe timeout (3 seconds)
+    -l 30     test duration (30 seconds)
+    -u        target URL
+    -g        generate stats
+    -o        output file prefix (creates slowloris_test.html/.csv)
+
+If your target server/port differs, change -u accordingly, e.g.:
+    -u http://127.0.0.1:8080/
+
+------------------------------------------------------------------
+6. MONITOR THE SERVER DURING THE TEST (separate terminal)
+------------------------------------------------------------------
+    while true; do
+        date
+        curl -s -o /dev/null -w 'HTTP %{http_code} | %{time_total}s\n' \
+            --max-time 3 http://127.0.0.1/
+        sleep 1
+    done
+
+Press Ctrl+C once the 30-second test finishes.
+
+------------------------------------------------------------------
+7. POST-TEST VERIFICATION
+------------------------------------------------------------------
+    sudo systemctl status apache2
+    curl -I http://127.0.0.1/
+    ss -tan | grep ':80'
+    sar -n DEV 1 5
+
+Expect Apache still "active (running)" and curl still returning
+HTTP 200 — this shows the bounded local test didn't crash the server.
+
+------------------------------------------------------------------
+8. VIEW THE GENERATED REPORT
+------------------------------------------------------------------
+    xdg-open slowloris_test.html
+
+This opens the connection graph (closed/pending/connected/service
+available states over the test duration) in your browser.
+
+------------------------------------------------------------------
+9. STOP AND SAVE THE WIRESHARK CAPTURE
+------------------------------------------------------------------
+Back in the Wireshark window:
+    1. Click the red square (stop capture)
+    2. File > Save As > name it e.g. slowloris_capture.pcapng
+    3. Use this file for your Evidence screenshots / packet analysis
+
+------------------------------------------------------------------
+10. MITIGATION NOTES (for your report's conclusion section)
+------------------------------------------------------------------
+    - Set connection/request timeouts on the web server
+    - Limit simultaneous connections per client IP
+    - Use a reverse proxy / WAF with slow-client protections
+      (e.g., mod_reqtimeout or mod_qos on Apache)
+    - Keep server software patched and hardened
+    - Monitor connection counts and request rates continuously
+
+==================================================================
+END OF GUIDE
+==================================================================
