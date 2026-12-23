@@ -27,6 +27,20 @@ Account -> API key -> click "Show" -> copy the key.
 ------------------------------------------------------------------
     pip install shodan
 
+If you get "error: externally-managed-environment" (Kali blocks
+system-wide pip installs by default), use:
+
+    pip install shodan --break-system-packages
+
+Or, the cleaner way, using a virtual environment:
+
+    python3 -m venv venv
+    source venv/bin/activate
+    pip install shodan
+
+(Run the script in the same terminal while the venv is active;
+re-run "source venv/bin/activate" if you open a new terminal.)
+
 ------------------------------------------------------------------
 5. PYTHON SCRIPT: SCAN + IDENTIFY VULNERABILITIES
 ------------------------------------------------------------------
