@@ -1,0 +1,129 @@
+==================================================================
+IPTABLES FIREWALL LAB EXAM GUIDE (SINGLE VM)
+==================================================================
+- Run all commands in Terminal on your VM.
+- Replace MY_IP and MY_USER with your values from Step 0.
+- Press Ctrl + C to stop any running command.
+
+------------------------------------------------------------------
+0. FIND YOUR IP & USERNAME
+------------------------------------------------------------------
+    sudo apt update
+    ip a
+    whoami
+
+Write these down (use the IP under eth0/ens33/enp0s3, NOT 127.0.0.1):
+    MY_IP   = ___________________
+    MY_USER = ___________________
+
+------------------------------------------------------------------
+LAB SETUP: CHECK, VIEW & RESET
+------------------------------------------------------------------
+    sudo iptables --version
+    # If missing: sudo apt install -y iptables
+
+    sudo iptables -L -v -n
+    sudo iptables -F; sudo iptables -X; sudo iptables -t nat -F; sudo iptables -t nat -X
+
+------------------------------------------------------------------
+SECTION 1: BASIC RULES
+------------------------------------------------------------------
+1. Default policies:
+    sudo iptables -P INPUT DROP
+    sudo iptables -P FORWARD DROP
+    sudo iptables -P OUTPUT ACCEPT
+
+2. Allow loopback (127.0.0.1 only, so tests on MY_IP hit the firewall):
+    sudo iptables -A INPUT -i lo -s 127.0.0.1 -d 127.0.0.1 -j ACCEPT
+    sudo iptables -A OUTPUT -o lo -s 127.0.0.1 -d 127.0.0.1 -j ACCEPT
+
+3. Allow established and related connections:
+    sudo iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+
+4. Allow SSH (port 22):
+    sudo apt install -y openssh-server
+    sudo systemctl enable --now ssh
+    sudo iptables -A INPUT -p tcp --dport 22 -j ACCEPT
+
+------------------------------------------------------------------
+SECTION 2: FILTER TRAFFIC
+------------------------------------------------------------------
+1. Allow HTTP (80) and HTTPS (443):
+    sudo apt install -y apache2
+    sudo systemctl enable --now apache2
+    sudo iptables -A INPUT -p tcp --dport 80 -j ACCEPT
+    sudo iptables -A INPUT -p tcp --dport 443 -j ACCEPT
+
+2. Block ICMP (ping):
+    sudo iptables -A INPUT -p icmp --icmp-type echo-request -j DROP
+
+3. Limit SSH connections (3/min):
+    sudo iptables -D INPUT -p tcp --dport 22 -j ACCEPT
+    sudo iptables -A INPUT -p tcp --dport 22 -m limit --limit 3/min --limit-burst 3 -j ACCEPT
+
+------------------------------------------------------------------
+SECTION 3: TEST THE RULES
+------------------------------------------------------------------
+    sudo apt install -y curl nmap
+
+    curl -I http://MY_IP/           # HTTP: expect 200 OK
+    ssh MY_USER@MY_IP               # SSH: type "yes", password, then "exit"
+    ping -c 4 MY_IP                 # Ping: expect 100% packet loss
+    sudo nmap -sS MY_IP             # Scan: expect 22 and 80 open
+
+------------------------------------------------------------------
+TASKS
+------------------------------------------------------------------
+[Task 1: Allow port 8080]
+    sudo iptables -A INPUT -p tcp --dport 8080 -j ACCEPT
+    python3 -m http.server 8080
+    # Open a 2nd Terminal and run:
+    curl -I http://MY_IP:8080/      # Expect 200 OK (then Ctrl + C in 1st Terminal)
+
+[Task 2: Block a specific IP]
+    sudo iptables -I INPUT 1 -s MY_IP -j DROP
+    ping -c 3 MY_IP                 # Expect 100% packet loss
+    curl -I --max-time 5 http://MY_IP/   # Expect timeout
+
+    # Unblock MY_IP and block 192.168.1.100:
+    sudo iptables -D INPUT -s MY_IP -j DROP
+    sudo iptables -I INPUT 1 -s 192.168.1.100 -j DROP
+
+[Task 4: Restrict outgoing SSH to 192.168.1.10]
+    sudo iptables -A OUTPUT -p tcp --dport 22 -d 192.168.1.10 -j ACCEPT
+    sudo iptables -A OUTPUT -p tcp --dport 22 -j DROP
+    ssh -o ConnectTimeout=5 test@MY_IP          # Blocked (timeout)
+    ssh -o ConnectTimeout=5 test@192.168.1.10   # Allowed out
+
+[Task 5: Rate limit HTTP to 10 req/min]
+    sudo iptables -D INPUT -p tcp --dport 80 -j ACCEPT
+    sudo iptables -A INPUT -p tcp --dport 80 -m limit --limit 10/min --limit-burst 10 -j ACCEPT
+    sudo iptables -A INPUT -p tcp --dport 80 -j DROP
+
+    # Test: open http://MY_IP/ in browser and press F5 rapidly 15 times
+    # (stops loading after ~10), OR run:
+    for i in {1..15}; do curl -I --max-time 2 http://MY_IP/; done
+
+[Task 3: Custom LOGGING chain (run last)]
+    sudo iptables -N LOGGING
+    sudo iptables -A INPUT -j LOGGING
+    sudo iptables -A LOGGING -m limit --limit 5/min -j LOG --log-prefix "IPTables-Dropped: "
+    sudo iptables -A LOGGING -j DROP
+
+    sudo tail -f /var/log/syslog | grep "IPTables-Dropped"
+    # (If empty, use: sudo dmesg -w | grep "IPTables-Dropped")
+    # Open a 2nd Terminal and run:
+    curl --max-time 3 http://MY_IP:9999/
+    # Expect "IPTables-Dropped:" lines in 1st Terminal (Ctrl + C to stop)
+
+------------------------------------------------------------------
+SECTION 5: SAVE, REBOOT & VERIFY
+------------------------------------------------------------------
+    sudo apt install -y iptables-persistent    # Press Enter on <Yes> twice
+    sudo iptables-save | sudo tee /etc/iptables/rules.v4
+    sudo reboot
+
+After reboot:
+    sudo iptables -L -v -n
+    ping -c 3 MY_IP                 # Expect 100% packet loss
+    curl -I http://MY_IP/           # Expect 200 OK
